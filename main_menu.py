@@ -1,13 +1,14 @@
+import sys  # Модуль управления списком загруженных модулей
 import time  # Модуль для работы со временем и задержками
 from machine import Pin, ADC, RTC  # Классы пинов, АЦП батареи и часов RTC
-import display  # Твой построчный драйвер экрана ST7789V2
-from keyboard import Keyboard  # Твой драйвер клавиатуры TCA8418
+import display  # Цвета и константы драйвера ST7789V2
+import hw  # Единые экземпляры дисплея и клавиатуры
 
-disp = display.Display()  # Инициализируем экран и включаем подсветку
-kb = Keyboard()  # Инициализируем клавиатуру TCA8418
-rtc = RTC()  # Получаем доступ к внутренним часам реального времени ESP32-S3
+disp = hw.disp  # Берем общий экземпляр дисплея
+kb = hw.kb  # Берем общий экземпляр клавиатуры
+rtc = RTC()  # Получаем доступ к аппаратным часам ESP32-S3
 
-bat_adc = ADC(Pin(10))  # Подключаем АЦП к пину контроля батареи GPIO 10
+bat_adc = ADC(Pin(10))  # Подключаем АЦП к пину батареи GPIO 10
 bat_adc.atten(ADC.ATTN_11DB)  # Расширяем диапазон измерения АЦП до 3.3 В
 
 
@@ -21,7 +22,7 @@ def get_battery():  # Чтение напряжения АКБ и расчет �
     return pct, volts  # Возвращаем проценты и напряжение в вольтах
 
 
-FONT_5X7 = {  # Битовые карты цифр 0-9 и двоеточия (5x7 пикс.) для крупных часов
+FONT_5X7 = {  # Битовые карты цифр 0-9 и двоеточия (5x7 пикс.)
     '0': (0x1F, 0x11, 0x11, 0x11, 0x1F), '1': (0x00, 0x12, 0x1F, 0x10, 0x00),
     '2': (0x1D, 0x15, 0x15, 0x15, 0x17), '3': (0x15, 0x15, 0x15, 0x15, 0x1F),
     '4': (0x07, 0x04, 0x04, 0x04, 0x1F), '5': (0x17, 0x15, 0x15, 0x15, 0x1D),
@@ -45,15 +46,15 @@ def draw_big_clock(text, x0, y_top, y_strip, scale, color):  # Отрисовк�
         cx += 6 * scale  # Сдвигаем X вправо для следующей цифры
 
 
-def sleep_mode():  # Режим сна: гасим экран и подсветку, часы RTC продолжают тикать
+def sleep_mode():  # Режим сна: гасим экран и подсветку, часы идут
     disp.bl.value(0)  # Выключаем подсветку дисплея
-    disp._write_cmd(0x10)  # Команда Sleep In — переводим матрицу ST7789 в сон
+    disp._write_cmd(0x10)  # Переводим матрицу ST7789 в сон
     while True:  # Ждем нажатия любой клавиши для пробуждения
         if kb.get_key() is not None:  # Если нажата любая кнопка
             break  # Выходим из сна
-        time.sleep_ms(100)  # Редкий опрос клавиатуры раз в 100 мс
-    disp._write_cmd(0x11)  # Команда Sleep Out — будим контроллер дисплея
-    time.sleep_ms(120)  # Пауза 120 мс для стабилизации питания матрицы
+        time.sleep_ms(100)  # Опрос клавиатуры раз в 100 мс
+    disp._write_cmd(0x11)  # Будим контроллер дисплея
+    time.sleep_ms(120)  # Пауза для стабилизации питания матрицы
     disp.bl.value(1)  # Включаем подсветку обратно
 
 
@@ -101,13 +102,27 @@ def manual_set_time():  # Ручная установка времени и да
                     step = -1 if ch in ('a', 'A', ',') else 1  # Направление
                     idx = (idx + step) % len(fields)  # Переходим по кругу
                     break  # Перерисовываем экран
-                elif ch == '\n' or code == 67:  # Enter — сохраняем новое время в RTC
+                elif ch == '\n' or code == 67:  # Enter — сохраняем новое время
                     t[6] = 0  # Обнуляем секунды
                     rtc.datetime(tuple(t))  # Записываем в аппаратные часы
-                    return  # Возвращаемся
+                    return  # Возвращаемся в меню
                 elif ch == '\b' or code == 65:  # Del — отмена без сохранения
-                    return  # Возвращаемся
+                    return  # Возвращаемся в меню
             time.sleep_ms(20)  # Пауза в ожидании нажатия
+
+
+def show_stub(title):  # Экран-заглушка для неподключенных пунктов
+    disp.clear(display.BLACK)  # Очищаем экран черным
+    disp.text_line(title, 20, display.YELLOW)  # Выводим название раздела
+    disp.text_line("In development...", 55, display.CYAN)  # Выводим статус разработки
+    disp.text_line("DEL: Back", 108, display.WHITE)  # Подсказка для возврата
+    while True:  # Ждем нажатия клавиши возврата
+        ev = kb.get_key()  # Опрашиваем клавиатуру
+        if ev is not None:  # Если клавиша нажата
+            ch, code = ev  # Распаковываем символ и код
+            if ch == '\b' or code == 65 or ch == '\n' or code == 67:  # Del или Enter
+                return  # Возвращаемся в главное меню
+        time.sleep_ms(20)  # Пауза между опросами
 
 
 MENU_ITEMS = ["1. Bubble Level", "2. TV Remote (Philips)", "3. Set Time & Date", "4. System Info"]
@@ -124,11 +139,11 @@ try:  # Защита цикла для выхода по Ctrl+C
             if state == "CLOCK":  # Управление на главном экране с часами
                 if ch == '\n' or code == 67 or ch in ('m', 'M'):  # Enter или M — открыть меню
                     state = "MENU"  # Переключаемся в подменю
-                elif ch in ('t', 'T'):  # T — ручная установка времени и даты
+                elif ch in ('t', 'T'):  # T — ручная установка времени
                     manual_set_time()  # Открываем экран настройки
-                elif ch in ('z', 'Z'):  # Z — кнопка засыпания (гасит экран, часы идут)
-                    sleep_mode()  # Переходим в сон до нажатия любой клавиши
-                elif ch in ('\b', 'q', 'Q') or code == 65:  # Del или Q — выход в консоль REPL
+                elif ch in ('z', 'Z'):  # Z — кнопка засыпания экрана
+                    sleep_mode()  # Переходим в сон до нажатия
+                elif ch in ('\b', 'q', 'Q') or code == 65:  # Del или Q — выход в REPL
                     break  # Завершаем программу
             elif state == "MENU":  # Управление внутри подменю
                 if ch in ('w', 'W', ';'):  # Курсор вверх
@@ -136,35 +151,36 @@ try:  # Защита цикла для выхода по Ctrl+C
                 elif ch in ('s', 'S', '.'):  # Курсор вниз
                     selected = (selected + 1) % len(MENU_ITEMS)  # Переход по кругу вниз
                 elif ch == '\n' or code == 67:  # Enter — запуск выбранного пункта
-                    if selected == 2:  # Пункт "3. Set Time & Date"
+                    if selected == 1:  # Пункт "2. TV Remote (Philips)"
+                        sys.modules.pop('tv_remote', None)  # Сбрасываем кэш для повторного запуска
+                        import tv_remote  # Запускаем модуль ИК-пульта
+                    elif selected == 2:  # Пункт "3. Set Time & Date"
                         manual_set_time()  # Открываем настройку времени
                     else:  # Остальные пункты пока открывают заглушки
                         show_stub(MENU_ITEMS[selected])  # Показываем заглушку
-                elif ch in ('\b', 'q', 'Q') or code == 65:  # Del или Q — возврат на главный экран
+                elif ch in ('\b', 'q', 'Q') or code == 65:  # Del или Q — возврат на часы
                     state = "CLOCK"  # Возвращаемся к часам
 
-        # Обновляем показания заряда батареи каждые 3 секунды, чтобы цифры не дергались
-        if time.ticks_diff(time.ticks_ms(), last_bat_ms) > 3000:
+        if time.ticks_diff(time.ticks_ms(), last_bat_ms) > 3000:  # Раз в 3 секунды обновляем АКБ
             bat_pct, bat_v = get_battery()  # Перечитываем напряжение на GPIO 10
             last_bat_ms = time.ticks_ms()  # Сбрасываем таймер батареи
 
         dt = rtc.datetime()  # Читаем текущие дату и время из RTC
-        time_str = "{:02d}:{:02d}:{:02d}".format(dt[4], dt[5], dt[6])  # Строка времени "ЧЧ:ММ:СС"
-        date_str = "{:02d}.{:02d}.{:04d}".format(dt[2], dt[1], dt[0])  # Строка даты "ДД.ММ.ГГГГ"
+        time_str = "{:02d}:{:02d}:{:02d}".format(dt[4], dt[5], dt[6])  # Форматируем время "ЧЧ:ММ:СС"
+        date_str = "{:02d}.{:02d}.{:04d}".format(dt[2], dt[1], dt[0])  # Форматируем дату "ДД.ММ.ГГГГ"
         bat_col = display.RED if bat_pct < 20 else (display.YELLOW if bat_pct < 50 else display.GREEN)
 
-        # ПОСТРОЧНАЯ ОТРИСОВКА ЭКРАНА (полосами по 16 пикселей)
-        for y0 in range(0, disp.height, disp.line_h):  # Проходим экран сверху вниз
+        for y0 in range(0, disp.height, disp.line_h):  # Построчная отрисовка полосами по 16px
             h = min(disp.line_h, disp.height - y0)  # Высота текущей полосы
             disp.fb.fill(display.BLACK)  # Очищаем строковый буфер
 
-            if state == "CLOCK":  # Главный экран: дата, заряд батареи, крупные часы и подсказки
-                if y0 <= 6 < y0 + h + 8:  # Верхняя строка: дата слева, батарея справа
+            if state == "CLOCK":  # Главный экран: дата, батарея, часы
+                if y0 <= 6 < y0 + h + 8:  # Верхняя строка: дата и батарея
                     disp.fb.text(date_str, 6, 6 - y0, display.CYAN)  # Выводим дату
                     disp.fb.text("{:3d}%".format(bat_pct), 165, 6 - y0, bat_col)  # Процент заряда
                     disp.fb.rect(203, 5 - y0, 28, 10, display.WHITE)  # Корпус иконки батареи
                     disp.fb.fill_rect(231, 7 - y0, 2, 6, display.WHITE)  # Плюсовой контакт батареи
-                    fill_w = int(24 * bat_pct / 100)  # Ширина цветной шкалы внутри батарейки
+                    fill_w = int(24 * bat_pct / 100)  # Ширина шкалы заряда
                     if fill_w > 0:  # Если заряд больше нуля
                         disp.fb.fill_rect(205, 7 - y0, fill_w, 6, bat_col)  # Заливка заряда
                 draw_big_clock(time_str, 4, 46, y0, 5, display.GREEN)  # Крупные часы по центру
@@ -172,26 +188,26 @@ try:  # Защита цикла для выхода по Ctrl+C
                     disp.fb.text("ENT:Menu T:Set Z:Sleep DEL:Out", 4, 118 - y0, display.WHITE)
 
             elif state == "MENU":  # Экран подменю
-                if y0 <= 6 < y0 + h + 8:  # Заголовок меню и мелкие часы справа
+                if y0 <= 6 < y0 + h + 8:  # Заголовок меню и мелкие часы
                     disp.fb.text("MAIN MENU", 8, 6 - y0, display.YELLOW)
                     disp.fb.text(time_str[:5], 190, 6 - y0, display.CYAN)
                 for idx, item in enumerate(MENU_ITEMS):  # Список пунктов подменю
                     iy = 30 + idx * 22  # Координата Y пункта
-                    if y0 - 18 <= iy < y0 + h:  # Если пункт попадает в текущую полосу
+                    if y0 - 18 <= iy < y0 + h:  # Если пункт попадает в полосу
                         if idx == selected:  # Выделенный пункт подсвечиваем зеленым
                             disp.fb.fill_rect(6, iy - 3 - y0, 228, 16, display.GREEN)
                             disp.fb.text("> " + item, 10, iy - y0, display.BLACK)
                         else:  # Остальные пункты белым цветом
                             disp.fb.text("  " + item, 10, iy - y0, display.WHITE)
-                if y0 <= 118 < y0 + h + 8: # Нижняя подсказка в меню (чуть выше, чтобы не резалась)
+                if y0 <= 118 < y0 + h + 8:  # Нижняя подсказка в меню
                     disp.fb.text("W/S:Nav ENT:Ok DEL:Back", 24, 118 - y0, display.CYAN)
 
             disp._set_window(0, y0, disp.width - 1, y0 + h - 1)  # Задаем окно полосы на дисплее
-            disp._write_data(memoryview(disp.line_buf)[:disp.width * h * 2])  # Отправляем пиксели
+            disp._write_data(memoryview(disp.line_buf)[:disp.width * h * 2])  # Отправляем пиксели в SPI
 
-        time.sleep_ms(50)  # Пауза 50 мс между кадрами (~20 FPS)
+        time.sleep_ms(50)  # Пауза между кадрами (~20 FPS)
 
-except KeyboardInterrupt:  # Перехват Ctrl+C
+except KeyboardInterrupt:  # Перехват Ctrl+C из REPL
     pass  # Переходим к очистке экрана
 
 disp.clear(display.BLACK)  # Очищаем экран при выходе
